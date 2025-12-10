@@ -1,0 +1,214 @@
+- hosts: web
+  become: true
+  tasks:
+    # 1) Actualizar paquetes básicos
+    - name: Update apt cache
+      apt:
+        update_cache: yes
+
+    - name: Install base packages
+      apt:
+        name:
+          - curl
+          - wget
+          - tar
+          - gnupg
+          - apt-transport-https
+          - software-properties-common
+        state: present
+
+    # 2) Instalar Nginx y dejar sitio estático
+    - name: Install Nginx
+      apt:
+        name: nginx
+        state: present
+
+    - name: Copy nginx.conf
+      copy:
+        src: files/nginx.conf
+        dest: /etc/nginx/nginx.conf
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Ensure site folder ownership
+      file:
+        path: /var/www/html
+        owner: www-data
+        group: www-data
+        recurse: yes
+
+    - name: Enable and start Nginx
+      systemd:
+        name: nginx
+        enabled: yes
+        state: started
+
+    # 3) Instalar Node Exporter (métricas del sistema)
+    - name: Create node exporter user
+      user:
+        name: nodeexp
+        shell: /usr/sbin/nologin
+        create_home: no
+      ignore_errors: true
+
+    - name: Download node exporter
+      get_url:
+        url: https://github.com/prometheus/node_exporter/releases/download/v1.8.1/node_exporter-1.8.1.linux-amd64.tar.gz
+        dest: /tmp/node_exporter.tar.gz
+
+    - name: Extract node exporter
+      unarchive:
+        src: /tmp/node_exporter.tar.gz
+        dest: /tmp/
+        remote_src: yes
+
+    - name: Install node exporter binary
+      copy:
+        src: /tmp/node_exporter-1.8.1.linux-amd64/node_exporter
+        dest: /usr/local/bin/node_exporter
+        mode: '0755'
+
+    - name: Create node exporter service
+      copy:
+        dest: /etc/systemd/system/node_exporter.service
+        content: |
+          [Unit]
+          Description=Node Exporter
+          After=network.target
+
+          [Service]
+          User=nodeexp
+          Group=nodeexp
+          ExecStart=/usr/local/bin/node_exporter --web.listen-address=0.0.0.0:9100
+          Restart=always
+
+          [Install]
+          WantedBy=multi-user.target
+
+    - name: Enable and start node exporter
+      systemd:
+        name: node_exporter
+        enabled: yes
+        state: started
+        daemon_reload: yes
+
+    # 4) Instalar Prometheus
+    - name: Create prometheus user and dirs
+      block:
+        - user:
+            name: prometheus
+            shell: /usr/sbin/nologin
+            create_home: no
+        - file:
+            path: /etc/prometheus
+            state: directory
+            owner: prometheus
+            group: prometheus
+        - file:
+            path: /var/lib/prometheus
+            state: directory
+            owner: prometheus
+            group: prometheus
+
+    - name: Download prometheus
+      get_url:
+        url: https://github.com/prometheus/prometheus/releases/download/v2.53.0/prometheus-2.53.0.linux-amd64.tar.gz
+        dest: /tmp/prometheus.tar.gz
+
+    - name: Extract prometheus
+      unarchive:
+        src: /tmp/prometheus.tar.gz
+        dest: /tmp/
+        remote_src: yes
+
+    - name: Install prometheus binaries and consoles
+      block:
+        - copy:
+            src: /tmp/prometheus-2.53.0.linux-amd64/prometheus
+            dest: /usr/local/bin/prometheus
+            mode: '0755'
+        - copy:
+            src: /tmp/prometheus-2.53.0.linux-amd64/promtool
+            dest: /usr/local/bin/promtool
+            mode: '0755'
+        - copy:
+            src: /tmp/prometheus-2.53.0.linux-amd64/consoles
+            dest: /etc/prometheus/consoles
+            mode: '0755'
+        - copy:
+            src: /tmp/prometheus-2.53.0.linux-amd64/console_libraries
+            dest: /etc/prometheus/console_libraries
+            mode: '0755'
+
+    - name: Write prometheus.yml
+      copy:
+        dest: /etc/prometheus/prometheus.yml
+        owner: prometheus
+        group: prometheus
+        mode: '0644'
+        content: |
+          global:
+            scrape_interval: 15s
+
+          scrape_configs:
+            - job_name: 'prometheus'
+              static_configs:
+                - targets: ['localhost:9090']
+
+            - job_name: 'node'
+              static_configs:
+                - targets: ['localhost:9100']
+
+    - name: Create prometheus service
+      copy:
+        dest: /etc/systemd/system/prometheus.service
+        content: |
+          [Unit]
+          Description=Prometheus
+          Wants=network-online.target
+          After=network-online.target
+
+          [Service]
+          User=prometheus
+          Group=prometheus
+          Type=simple
+          ExecStart=/usr/local/bin/prometheus \
+            --config.file=/etc/prometheus/prometheus.yml \
+            --storage.tsdb.path=/var/lib/prometheus \
+            --web.console.templates=/etc/prometheus/consoles \
+            --web.console.libraries=/etc/prometheus/console_libraries
+          Restart=always
+
+          [Install]
+          WantedBy=multi-user.target
+
+    - name: Enable and start Prometheus
+      systemd:
+        name: prometheus
+        enabled: yes
+        state: started
+        daemon_reload: yes
+
+    # 5) Instalar Grafana OSS
+    - name: Add Grafana repo key
+      apt_key:
+        url: https://packages.grafana.com/gpg.key
+        state: present
+
+    - name: Add Grafana repo
+      apt_repository:
+        repo: "deb https://packages.grafana.com/oss/deb stable main"
+        state: present
+
+    - name: Install grafana
+      apt:
+        name: grafana
+        state: present
+        update_cache: yes
+
+    - name: Enable and start grafana-server
+      systemd:
+        name: grafana-server
+        enabled: yes
+        state: started
